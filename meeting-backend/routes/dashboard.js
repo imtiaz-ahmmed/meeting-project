@@ -1,25 +1,27 @@
 // routes/dashboard.js
 const express = require("express");
 const router = express.Router();
-const db = require("../db");
+const db = require("../db"); // promise-based pool
 const jwt = require("jsonwebtoken");
-
-const SECRET =
-  "3a6f1c7d9e2b4f6a8d0e1c2b3f4a5d6e7b8c9f0a1d2e3f4b5c6d7e8f9a0b1c2d";
+const { JWT_SECRET } = require("../config"); // use the same secret as auth.js
 
 // Middleware to verify token
 function verifyToken(req, res, next) {
-  const token = req.headers["authorization"];
+  let token = req.headers["authorization"];
   if (!token) return res.status(401).json({ message: "No token provided" });
-  jwt.verify(token, SECRET, (err, decoded) => {
-    if (err) return res.status(401).json({ message: "Invalid token" });
+  if (token.startsWith("Bearer ")) token = token.slice(7);
+
+  try {
+    const decoded = jwt.verify(token, JWT_SECRET);
     req.userId = decoded.id;
     next();
-  });
+  } catch (err) {
+    return res.status(401).json({ message: "Invalid token" });
+  }
 }
 
 // GET /api/dashboard/:userId → meetings for the user
-router.get("/:userId", verifyToken, (req, res) => {
+router.get("/:userId", verifyToken, async (req, res) => {
   const userId = req.params.userId;
 
   const query = `
@@ -30,10 +32,15 @@ router.get("/:userId", verifyToken, (req, res) => {
     ORDER BY m.meeting_date ASC
   `;
 
-  db.query(query, [userId, userId], (err, results) => {
-    if (err) return res.status(500).send(err);
+  try {
+    const [results] = await db.query(query, [userId, userId]);
     res.json(results);
-  });
+  } catch (err) {
+    console.error(err);
+    res
+      .status(500)
+      .json({ message: "Failed to fetch meetings", error: err.message });
+  }
 });
 
 module.exports = router;

@@ -61,3 +61,27 @@ CREATE TABLE meeting_participants (
   FOREIGN KEY (meeting_id) REFERENCES meetings(id),
   FOREIGN KEY (user_id) REFERENCES users(id)
 );
+
+CREATE TABLE meeting_minutes (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  meeting_id INT NULL, 
+  summary TEXT NOT NULL,
+  decisions TEXT,
+  action_items JSON,
+  attendees JSON,
+  created_by INT,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (created_by) REFERENCES users(id)
+);
+CREATE TABLE zoom_meetings (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    topic VARCHAR(255) NOT NULL,
+    start_time DATETIME NOT NULL,
+    duration INT DEFAULT 60,
+    type INT DEFAULT 2, -- 1=instant, 2=scheduled
+    zoom_meeting_id VARCHAR(100),
+    join_url VARCHAR(255),
+    created_by INT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (created_by) REFERENCES users(id)
+);

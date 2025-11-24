@@ -1,7 +1,7 @@
 // routes/companies.js
 const express = require("express");
 const router = express.Router();
-const db = require("../db");
+const db = require("../db"); // promise-based pool
 const jwt = require("jsonwebtoken");
 const { JWT_SECRET } = require("../config");
 
@@ -10,139 +10,149 @@ function verifyToken(req, res, next) {
   let token = req.headers["authorization"];
   if (!token) return res.status(401).json({ message: "No token provided" });
   if (token.startsWith("Bearer ")) token = token.slice(7);
-  jwt.verify(token, JWT_SECRET, (err, decoded) => {
-    if (err) return res.status(401).json({ message: "Invalid token" });
+
+  try {
+    const decoded = jwt.verify(token, JWT_SECRET);
     req.userId = decoded.id;
     next();
-  });
+  } catch (err) {
+    return res.status(401).json({ message: "Invalid token" });
+  }
 }
 
 // GET /api/companies - list all companies with contacts
-router.get("/", verifyToken, (req, res) => {
-  db.query("SELECT * FROM companies ORDER BY id DESC", (err, companies) => {
-    if (err) return res.status(500).send(err);
+router.get("/", verifyToken, async (req, res) => {
+  try {
+    const [companies] = await db.query(
+      "SELECT * FROM companies ORDER BY id DESC"
+    );
     if (!companies.length) return res.json([]);
 
     const ids = companies.map((c) => c.id);
-    db.query(
+    const [contacts] = await db.query(
       "SELECT * FROM company_contacts WHERE company_id IN (?) ORDER BY id ASC",
-      [ids],
-      (err2, contacts) => {
-        if (err2) return res.status(500).send(err2);
-        // attach contacts to companies
-        const grouped = {};
-        contacts.forEach((ct) => {
-          if (!grouped[ct.company_id]) grouped[ct.company_id] = [];
-          grouped[ct.company_id].push(ct);
-        });
-        const out = companies.map((c) => ({
-          ...c,
-          contacts: grouped[c.id] || [],
-        }));
-        res.json(out);
-      }
+      [ids]
     );
-  });
+
+    const grouped = {};
+    contacts.forEach((ct) => {
+      if (!grouped[ct.company_id]) grouped[ct.company_id] = [];
+      grouped[ct.company_id].push(ct);
+    });
+
+    const out = companies.map((c) => ({
+      ...c,
+      contacts: grouped[c.id] || [],
+    }));
+
+    res.json(out);
+  } catch (err) {
+    console.error(err);
+    res
+      .status(500)
+      .json({ message: "Failed to fetch companies", error: err.message });
+  }
 });
 
 // GET /api/companies/:id - get one company with contacts
-router.get("/:id", verifyToken, (req, res) => {
+router.get("/:id", verifyToken, async (req, res) => {
   const id = req.params.id;
-  db.query("SELECT * FROM companies WHERE id=?", [id], (err, rows) => {
-    if (err) return res.status(500).send(err);
+  try {
+    const [rows] = await db.query("SELECT * FROM companies WHERE id=?", [id]);
     if (!rows.length)
       return res.status(404).json({ message: "Company not found" });
+
     const company = rows[0];
-    db.query(
+    const [contacts] = await db.query(
       "SELECT * FROM company_contacts WHERE company_id=? ORDER BY id ASC",
-      [id],
-      (err2, contacts) => {
-        if (err2) return res.status(500).send(err2);
-        company.contacts = contacts;
-        res.json(company);
-      }
+      [id]
     );
-  });
+    company.contacts = contacts;
+    res.json(company);
+  } catch (err) {
+    console.error(err);
+    res
+      .status(500)
+      .json({ message: "Failed to fetch company", error: err.message });
+  }
 });
 
 // POST /api/companies - add new company with contacts
-router.post("/", verifyToken, (req, res) => {
+router.post("/", verifyToken, async (req, res) => {
   const { name, address, contacts } = req.body;
   if (!name) return res.status(400).json({ message: "Company name required" });
 
-  db.query(
-    "INSERT INTO companies (name, address) VALUES (?, ?)",
-    [name, address || ""],
-    (err, result) => {
-      if (err) return res.status(500).send(err);
-      const companyId = result.insertId;
+  try {
+    const [result] = await db.query(
+      "INSERT INTO companies (name, address) VALUES (?, ?)",
+      [name, address || ""]
+    );
+    const companyId = result.insertId;
 
-      if (contacts && Array.isArray(contacts) && contacts.length) {
-        const values = contacts.map((c) => [
-          companyId,
-          c.name || "",
-          c.designation || "",
-          c.phone || "",
-          c.email || "",
-        ]);
-        db.query(
-          "INSERT INTO company_contacts (company_id, name, designation, phone, email) VALUES ?",
-          [values],
-          (err2) => {
-            if (err2) return res.status(500).send(err2);
-            return res.json({
-              message: "Company added with contacts",
-              id: companyId,
-            });
-          }
-        );
-      } else {
-        return res.json({ message: "Company added", id: companyId });
-      }
+    if (contacts && Array.isArray(contacts) && contacts.length) {
+      const values = contacts.map((c) => [
+        companyId,
+        c.name || "",
+        c.designation || "",
+        c.phone || "",
+        c.email || "",
+      ]);
+      await db.query(
+        "INSERT INTO company_contacts (company_id, name, designation, phone, email) VALUES ?",
+        [values]
+      );
+      return res.json({
+        message: "Company added with contacts",
+        id: companyId,
+      });
     }
-  );
+
+    res.json({ message: "Company added", id: companyId });
+  } catch (err) {
+    console.error(err);
+    res
+      .status(500)
+      .json({ message: "Failed to add company", error: err.message });
+  }
 });
 
 // PUT /api/companies/:id - update company and replace contacts
-router.put("/:id", verifyToken, (req, res) => {
+router.put("/:id", verifyToken, async (req, res) => {
   const id = req.params.id;
   const { name, address, contacts } = req.body;
 
-  db.query(
-    "UPDATE companies SET name=?, address=? WHERE id=?",
-    [name, address || "", id],
-    (err) => {
-      if (err) return res.status(500).send(err);
+  try {
+    await db.query("UPDATE companies SET name=?, address=? WHERE id=?", [
+      name,
+      address || "",
+      id,
+    ]);
 
-      // remove old contacts then insert new ones
-      db.query(
-        "DELETE FROM company_contacts WHERE company_id=?",
-        [id],
-        (err2) => {
-          if (err2) return res.status(500).send(err2);
-          if (contacts && Array.isArray(contacts) && contacts.length) {
-            const values = contacts.map((c) => [
-              id,
-              c.name || "",
-              c.designation || "",
-              c.phone || "",
-              c.email || "",
-            ]);
-            db.query(
-              "INSERT INTO company_contacts (company_id, name, designation, phone, email) VALUES ?",
-              [values],
-              (err3) => {
-                if (err3) return res.status(500).send(err3);
-                return res.json({ message: "Company and contacts updated" });
-              }
-            );
-          } else {
-            return res.json({ message: "Company updated (no contacts)" });
-          }
-        }
+    // remove old contacts
+    await db.query("DELETE FROM company_contacts WHERE company_id=?", [id]);
+
+    if (contacts && Array.isArray(contacts) && contacts.length) {
+      const values = contacts.map((c) => [
+        id,
+        c.name || "",
+        c.designation || "",
+        c.phone || "",
+        c.email || "",
+      ]);
+      await db.query(
+        "INSERT INTO company_contacts (company_id, name, designation, phone, email) VALUES ?",
+        [values]
       );
+      return res.json({ message: "Company and contacts updated" });
     }
-  );
+
+    res.json({ message: "Company updated (no contacts)" });
+  } catch (err) {
+    console.error(err);
+    res
+      .status(500)
+      .json({ message: "Failed to update company", error: err.message });
+  }
 });
 
 module.exports = router;

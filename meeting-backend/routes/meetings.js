@@ -1,7 +1,7 @@
 // routes/meetings.js
 const express = require("express");
 const router = express.Router();
-const db = require("../db");
+const db = require("../db"); // promise-based pool
 const jwt = require("jsonwebtoken");
 const { JWT_SECRET } = require("../config");
 
@@ -11,15 +11,17 @@ function verifyToken(req, res, next) {
   if (!token) return res.status(401).json({ message: "No token provided" });
   if (token.startsWith("Bearer ")) token = token.slice(7);
 
-  jwt.verify(token, JWT_SECRET, (err, decoded) => {
-    if (err) return res.status(401).json({ message: "Invalid token" });
+  try {
+    const decoded = jwt.verify(token, JWT_SECRET);
     req.userId = decoded.id;
     next();
-  });
+  } catch (err) {
+    return res.status(401).json({ message: "Invalid token" });
+  }
 }
 
 // POST /api/meetings - Add new meeting
-router.post("/", verifyToken, (req, res) => {
+router.post("/", verifyToken, async (req, res) => {
   const {
     company_id,
     meeting_with = [],
@@ -44,9 +46,8 @@ router.post("/", verifyToken, (req, res) => {
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
   `;
 
-  db.query(
-    sql,
-    [
+  try {
+    const [result] = await db.query(sql, [
       company_id,
       medium,
       meeting_date,
@@ -56,53 +57,38 @@ router.post("/", verifyToken, (req, res) => {
       next_meeting_topic || "",
       req.userId,
       meetingType,
-    ],
-    (err, result) => {
-      if (err) return res.status(500).json({ error: err.message });
+    ]);
 
-      const meetingId = result.insertId;
+    const meetingId = result.insertId;
 
-      const inserts = [];
-
-      // Add key contacts
-      if (meeting_with.length > 0) {
-        const contactValues = meeting_with.map((id) => [meetingId, id]);
-        inserts.push(
-          new Promise((resolve, reject) => {
-            db.query(
-              "INSERT INTO meeting_with (meeting_id, user_id) VALUES ?",
-              [contactValues],
-              (err) => (err ? reject(err) : resolve())
-            );
-          })
-        );
-      }
-
-      // Add participants
-      if (participants.length > 0) {
-        const participantValues = participants.map((id) => [meetingId, id]);
-        inserts.push(
-          new Promise((resolve, reject) => {
-            db.query(
-              "INSERT INTO meeting_participants (meeting_id, user_id) VALUES ?",
-              [participantValues],
-              (err) => (err ? reject(err) : resolve())
-            );
-          })
-        );
-      }
-
-      Promise.all(inserts)
-        .then(() =>
-          res.json({ message: "Meeting added successfully", id: meetingId })
-        )
-        .catch((err) => res.status(500).json({ error: err.message }));
+    // Insert meeting_with and participants
+    if (meeting_with.length > 0) {
+      const contactValues = meeting_with.map((id) => [meetingId, id]);
+      await db.query(
+        "INSERT INTO meeting_with (meeting_id, user_id) VALUES ?",
+        [contactValues]
+      );
     }
-  );
+
+    if (participants.length > 0) {
+      const participantValues = participants.map((id) => [meetingId, id]);
+      await db.query(
+        "INSERT INTO meeting_participants (meeting_id, user_id) VALUES ?",
+        [participantValues]
+      );
+    }
+
+    res.json({ message: "Meeting added successfully", id: meetingId });
+  } catch (err) {
+    console.error(err);
+    res
+      .status(500)
+      .json({ message: "Failed to add meeting", error: err.message });
+  }
 });
 
 // GET /api/meetings/grouped - meetings for today, tomorrow, next 7 days
-router.get("/grouped", verifyToken, (req, res) => {
+router.get("/grouped", verifyToken, async (req, res) => {
   const today = new Date();
   const tomorrow = new Date();
   tomorrow.setDate(today.getDate() + 1);
@@ -111,17 +97,15 @@ router.get("/grouped", verifyToken, (req, res) => {
   const next7End = new Date();
   next7End.setDate(today.getDate() + 8);
 
-  function getLocalDateStr(d) {
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(
-      2,
-      "0"
-    )}-${String(d.getDate()).padStart(2, "0")}`;
-  }
+  const formatDate = (d) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
+      d.getDate()
+    ).padStart(2, "0")}`;
 
-  const todayStr = getLocalDateStr(today);
-  const tomorrowStr = getLocalDateStr(tomorrow);
-  const next7StartStr = getLocalDateStr(next7Start);
-  const next7EndStr = getLocalDateStr(next7End);
+  const todayStr = formatDate(today);
+  const tomorrowStr = formatDate(tomorrow);
+  const next7StartStr = formatDate(next7Start);
+  const next7EndStr = formatDate(next7End);
 
   const sql = `
     SELECT 
@@ -142,35 +126,30 @@ router.get("/grouped", verifyToken, (req, res) => {
     ORDER BY m.meeting_date ASC
   `;
 
-  db.query(sql, (err, rows) => {
-    if (err) return res.status(500).json({ error: err.message });
+  try {
+    const [rows] = await db.query(sql);
 
     const data = { today: [], tomorrow: [], next7days: [] };
 
     rows.forEach((m) => {
-      // Main meeting
       const meetingDate = new Date(m.meeting_date);
-      const dateStr = getLocalDateStr(meetingDate);
+      const dateStr = formatDate(meetingDate);
       const timeStr = meetingDate.toLocaleTimeString([], {
         hour: "2-digit",
         minute: "2-digit",
       });
 
-      const meetingObj = {
-        ...m,
-        time: timeStr,
-        date: dateStr,
-      };
+      const meetingObj = { ...m, time: timeStr, date: dateStr };
 
       if (dateStr === todayStr) data.today.push(meetingObj);
       else if (dateStr === tomorrowStr) data.tomorrow.push(meetingObj);
       else if (dateStr >= next7StartStr && dateStr <= next7EndStr)
         data.next7days.push(meetingObj);
 
-      // Next scheduled meeting (if any)
+      // Next meeting
       if (m.next_meeting_date) {
         const nextDate = new Date(m.next_meeting_date);
-        const nextDateStr = getLocalDateStr(nextDate);
+        const nextDateStr = formatDate(nextDate);
         const nextTimeStr = nextDate.toLocaleTimeString([], {
           hour: "2-digit",
           minute: "2-digit",
@@ -192,11 +171,19 @@ router.get("/grouped", verifyToken, (req, res) => {
     });
 
     res.json(data);
-  });
+  } catch (err) {
+    console.error(err);
+    res
+      .status(500)
+      .json({
+        message: "Failed to fetch grouped meetings",
+        error: err.message,
+      });
+  }
 });
 
 // GET /api/meetings - list all meetings with company & contacts
-router.get("/", verifyToken, (req, res) => {
+router.get("/", verifyToken, async (req, res) => {
   const sql = `
     SELECT 
       m.*,
@@ -213,10 +200,15 @@ router.get("/", verifyToken, (req, res) => {
     ORDER BY m.meeting_date DESC
   `;
 
-  db.query(sql, (err, rows) => {
-    if (err) return res.status(500).json({ error: err.message });
+  try {
+    const [rows] = await db.query(sql);
     res.json(rows);
-  });
+  } catch (err) {
+    console.error(err);
+    res
+      .status(500)
+      .json({ message: "Failed to fetch meetings", error: err.message });
+  }
 });
 
 module.exports = router;
